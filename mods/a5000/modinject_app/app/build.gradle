@@ -1,0 +1,60 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'dev.oein.minj'
+    compileSdk 35
+    buildToolsVersion '35.0.0'
+
+    defaultConfig {
+        applicationId 'dev.oein.minj'
+        // ILCE-5000 runs Android 2.3.7 (API 10)
+        minSdk 10
+        //noinspection ExpiredTargetSdkVersion
+        targetSdk 10
+        versionCode 1
+        versionName 'minj-1'
+        ndk { abiFilters 'armeabi' }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.debug   // PMCA installs debug-signed APKs
+        }
+    }
+
+    // libminjrootexec.so (the bootin root-exec lib, built by jni/build.sh with NDK r10e in
+    // docker a5k-ndk) lives in src/main/jniLibs/armeabi; Gradle only packs it.
+    sourceSets.main {
+        jniLibs.srcDirs = ['src/main/jniLibs']
+    }
+    // libminjstart.so is the start wrapper shell script (jni/minj_start.sh): pack it as is.
+    // Native libs stay extracted at install (minSdk 10 default), which is what puts the
+    // wrapper into the app's lib directory where the root command reads it.
+    packagingOptions {
+        jniLibs {
+            keepDebugSymbols += ['**/libminjstart.so']
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    lint {
+        checkReleaseBuilds false
+        error 'NewApi'
+        disable 'ExpiredTargetSdkVersion', 'MinSdkTooLow', 'OldTargetApi',
+                'MissingApplicationIcon', 'SetTextI18n', 'UnspecifiedRegisterReceiverFlag',
+                'ExportedReceiver'
+    }
+
+    applicationVariants.configureEach { variant ->
+        variant.outputs.configureEach {
+            outputFileName = "modinject-${variant.buildType.name}-${variant.versionName}.apk"
+        }
+    }
+}
