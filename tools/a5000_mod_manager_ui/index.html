@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>a5000 Mod Manager</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>a5000 Mod Manager</h1>
+    <span class="sub">ILCE-5000 · live-inject loader · SD-card mods · stock-MTP ext-cmd channel</span>
+  </header>
+
+  <section class="bar">
+    <label>Emulator A5KU <input id="socket" placeholder="HOST:PORT (blank = real camera)"></label>
+    <button id="connect">Connect</button>
+    <button id="refresh" disabled>Refresh</button>
+    <span id="conn" class="pill off">disconnected</span>
+  </section>
+
+  <main class="hidden" id="panels">
+    <section class="card">
+      <h2>Status</h2>
+      <div id="status" class="status"></div>
+      <p id="note" class="note"></p>
+    </section>
+
+    <section class="card">
+      <h2>Bring-up</h2>
+      <p class="hint">Push the injector + loader and live-inject into <code>im.elf</code>. Needs the
+        <code>a5kusbx</code> channel up and <code>usbx.exec</code> set (ModInject bring-up).</p>
+      <div class="row">
+        <button data-api="ensure_loader">Ensure loader</button>
+        <button data-api="push_loader">Push only</button>
+        <button data-api="inject_loader">Inject</button>
+        <button data-api="reapply">Re-apply (fresh inject)</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Markers</h2>
+      <div class="row">
+        <label class="toggle"><input type="checkbox" id="menu"> MENU (Sony-MENU toggle rows)</label>
+        <label class="toggle"><input type="checkbox" id="apply"> APPLY (auto-apply auto-on mods)</label>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Mods on the card</h2>
+      <div class="row">
+        <input type="file" id="modfile" accept=".mod">
+        <button id="import">Import .mod</button>
+      </div>
+      <table id="mods"><thead><tr><th>File</th><th>Name</th><th>v</th><th>Size</th><th></th></tr></thead>
+        <tbody></tbody></table>
+    </section>
+
+    <section class="card">
+      <h2>Loader log</h2>
+      <pre id="log" class="log"></pre>
+    </section>
+  </main>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="app.js"></script>
+</body>
+</html>
