@@ -20,10 +20,12 @@ final class MinjState {
     static final String MODS = CARD + "/MODS";
     static final String RUN = "/a5k";
 
-    /** Card files the injector cannot run without (8.3 names on the FUSE card). */
-    static final String[] REQUIRED = {"A5KINJ", "LOADER.SO"};
+    /** The injector is always required; then at least one .so payload (loader and/or channel). */
+    static final String INJECTOR = "A5KINJ";
+    static final String LOADER = "LOADER.SO";     // SD mod loader (camera-alone)
+    static final String USBX = "A5KUSBX.SO";      // Mod Manager ext-cmd channel plug-in (bring-up)
     static final long INJ_MIN = 100 * 1024;   // A5KINJ is a static ARM binary (~450 KB)
-    static final long SO_MIN = 2 * 1024;       // LOADER.SO (~10 KB)
+    static final long SO_MIN = 2 * 1024;       // a .so payload (~10 KB)
 
     boolean cardPresent;
     String cardDetail = "";
@@ -66,24 +68,32 @@ final class MinjState {
             return;
         }
         List<String> problems = new ArrayList<String>();
-        for (String n : REQUIRED) {
-            if (!new File(mods, n).isFile()) problems.add(n + " missing");
-        }
-        File inj = new File(mods, "A5KINJ");
-        if (inj.isFile() && inj.length() < INJ_MIN) problems.add("A5KINJ too small");
-        File so = new File(mods, "LOADER.SO");
-        if (so.isFile() && so.length() < SO_MIN) problems.add("LOADER.SO too small");
+        File inj = new File(mods, INJECTOR);
+        if (!inj.isFile()) problems.add(INJECTOR + " missing");
+        else if (inj.length() < INJ_MIN) problems.add(INJECTOR + " too small");
+        File loader = new File(mods, LOADER);
+        File usbx = new File(mods, USBX);
+        boolean hasLoader = loader.isFile();
+        boolean hasUsbx = usbx.isFile();
+        if (!hasLoader && !hasUsbx) problems.add("no " + LOADER + " or " + USBX + " on the card");
+        if (hasLoader && loader.length() < SO_MIN) problems.add(LOADER + " too small");
+        if (hasUsbx && usbx.length() < SO_MIN) problems.add(USBX + " too small");
         String[] names = mods.list();
         if (names != null) {
             for (String n : names) if (n.toUpperCase().endsWith(".MOD")) modCount++;
         }
-        if (modCount == 0) problems.add("no .MOD on the card");
+        // Mods are only needed for the camera-alone loader path; a channel-only bring-up has none.
+        if (hasLoader && modCount == 0) problems.add("no .MOD on the card");
         boolean menu = new File(mods, "MENU").isFile();
         boolean apply = new File(mods, "APPLY").isFile();
         payloadOk = problems.isEmpty();
         if (payloadOk) {
-            String mode = menu ? "MENU rows" : apply ? "auto-apply" : "discover-only (no MENU/APPLY marker)";
-            payloadDetail = "OK (" + modCount + " mod" + (modCount == 1 ? "" : "s") + ", mode: " + mode + ")";
+            String what = hasLoader && hasUsbx ? "loader + USB channel"
+                    : hasUsbx ? "USB channel (Mod Manager bring-up)" : "loader";
+            String mode = !hasLoader ? "channel only"
+                    : menu ? "MENU rows" : apply ? "auto-apply" : "discover-only (no MENU/APPLY marker)";
+            payloadDetail = "OK (" + what + ", " + modCount + " mod" + (modCount == 1 ? "" : "s")
+                    + ", mode: " + mode + ")";
         } else {
             payloadDetail = "INVALID: " + join(problems);
         }

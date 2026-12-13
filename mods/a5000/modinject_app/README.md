@@ -1,9 +1,18 @@
 # ModInject: on-camera mod-loader injector (a5000)
 
 A small Android app for the Sony a5000 (package `dev.oein.minj`, label **ModInject** in
-MENU → Application → Application List). It injects the SD mod loader
-([`../mods_loader`](../mods_loader/README.md)) into the running `im.elf` **with no computer**,
-entirely from the SD card.
+MENU → Application → Application List). It injects, into the running `im.elf` **with no computer**
+and entirely from the SD card, either or both of:
+
+- the SD mod loader ([`../mods_loader`](../mods_loader/README.md)) — the **camera-alone** case: mods
+  run with no PC; and/or
+- the Mod Manager's ext-cmd USB channel plug-in ([`../mod_manager`](../mod_manager/README.md),
+  `A5KUSBX.SO`) — the **bring-up** for the PC [a5000 Mod Manager](../../../docs/a5000/MOD_MANAGER.md):
+  once it is injected (and `/android/a5k/usbx.exec` set) the PC manager connects over plain USB and
+  takes over (it pushes + injects the loader itself).
+
+This is the single on-camera step the rest of the Mod Manager builds on: warm-resume rules out a
+PC-only injection, so a human arms it once per power-off.
 
 Why an app: the field a5000 always warm-resumes from a factory snapshot, so a live RAM
 injection is cleared by every full power-off and `/sbin/init` never re-runs an on-device
@@ -20,13 +29,17 @@ Build these with [`../mods_loader/build.sh`](../mods_loader/build.sh) and copy t
 
 | card file | what | from |
 |---|---|---|
-| `A5KINJ` | the ptrace injector (static ARM) | `build.sh OUTDIR inject` → `a5kinject2` |
-| `LOADER.SO` | the SD mod loader | `build.sh OUTDIR` → `mods_loader.so` |
+| `A5KINJ` | the ptrace injector (static ARM) — **required** | `mods_loader/build.sh OUTDIR inject` → `a5kinject2` |
+| `A5KUSBX.SO` | Mod Manager channel plug-in (bring-up) — optional | `mod_manager/build.sh OUTDIR` → `a5kusbx.so` |
+| `LOADER.SO` | the SD mod loader (camera-alone) — optional | `mods_loader/build.sh OUTDIR` → `mods_loader.so` |
 | `*.MOD` | one or more SMOD v2 mods | `pack_mod_v2` |
 | `MENU` or `APPLY` | optional mode marker | empty file (see the loader README) |
 
-`MENU` = toggle rows in Sony's MENU; `APPLY` = auto-apply; neither = discover-only. The loader
-writes its log to `/MODS/LOADER.LOG` on the card. Nothing is written to NAND.
+`A5KINJ` plus at least one of `A5KUSBX.SO` / `LOADER.SO` is required. Injecting `A5KUSBX.SO` also
+creates `/android/a5k/usbx.exec`, which is the ext-cmd channel's EXEC opt-in — that is what lets the
+PC Mod Manager manage mods. `MENU` = toggle rows in Sony's MENU; `APPLY` = auto-apply; neither =
+discover-only. The loader writes its log to `/MODS/LOADER.LOG` on the card. Nothing is written to
+NAND.
 
 ## Use
 
@@ -37,10 +50,11 @@ writes its log to `/MODS/LOADER.LOG` on the card. Nothing is written to NAND.
 3. **Centre** arms the inject: the start wrapper runs as root and waits. The screen says ARMED.
 4. **Half-press the shutter.** The camera leaves the app for its shooting screen; the wrapper
    then copies `A5KINJ` to tmpfs (the FUSE card is `noexec`), runs it against `im.elf`, and
-   `dlopen`s `LOADER.SO` straight from the card. It is idempotent — if `im.elf` already carries
-   the loader (a power-save sleep keeps it), nothing is re-injected.
+   `dlopen`s each staged `.so` (`A5KUSBX.SO`, then `LOADER.SO`) straight from the card. It is
+   idempotent — a `.so` already mapped (a power-save sleep keeps it) is not re-injected.
 5. Open the app again to see the result (`exit 0` = injected or already injected). For a `MENU`
-   payload, open Sony's MENU → Application tab to see the mod rows.
+   payload, open Sony's MENU → Application tab to see the mod rows. If you staged `A5KUSBX.SO`, the
+   USB channel is now up — connect the PC Mod Manager (`src/a5000/mod_manager`).
 
 **MENU** closes the app (or cancels an armed inject). With no card or an invalid payload the app
 offers no inject and the camera stays stock. A full power cycle (warm-resume) clears the

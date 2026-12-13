@@ -27,9 +27,10 @@ import java.util.List;
  *  2. The user half-presses the shutter. The camera itself leaves the app for its shooting
  *     screen (the app does not take the shutter keys, see notifyAppInfo), broadcasts
  *     ExitCompleted, and ExitCompletedReceiver ends this process.
- *  3. The wrapper sees the process gone and injects LOADER.SO into im.elf (jni/minj_start.sh),
- *     entirely from the SD card. It is idempotent: if im.elf already carries the loader
- *     (a power-save sleep keeps it) nothing is re-injected.
+ *  3. The wrapper sees the process gone and injects the staged .so payloads into im.elf
+ *     (jni/minj_start.sh) -- A5KUSBX.SO (the Mod Manager USB channel, + usbx.exec) and/or
+ *     LOADER.SO (the mod loader) -- entirely from the SD card. It is idempotent: a .so already
+ *     mapped (a power-save sleep keeps it) is not re-injected.
  * MENU while armed cancels; MENU when not armed closes the app. Nothing is injected without
  * the centre press, and nothing runs while the app is open.
  */
