@@ -1,8 +1,17 @@
 # ILCE-5000 (CXD90014): the a5000 Mod Manager
 
-Status: **built + hermetically tested** (host engine, CLI and GUI; 34 offline tests). The composite
-flow over the live camera (bring the channel up → push + live-inject the loader → manage mods) is
-**not yet emulator- or device-verified** — that is the next milestone and is not claimed here.
+Status: **built + hermetically tested + emulator-verified** (host engine, CLI and GUI; 38 offline
+tests). The whole composite flow has been run end-to-end on the QEMU emulator: bring the channel up
+→ push + live-inject the loader → import, inject and re-apply a mod, all over the USB ext-cmd
+channel, with every payload's MD5 matching the host byte-for-byte and the loader's own log showing
+it discovered and installed the test mod. A real ILCE-5000 is the remaining milestone and is not
+claimed here.
+
+The emulator run surfaced two real device facts the host-only tests could not: the camera's BusyBox
+has `md5sum`/`grep`/`base64` only as `busybox <applet>` (no PATH symlinks, and no `printf` at all),
+and the EXEC channel carries a NUL-terminated C string so it cannot move binary files. Both are now
+handled — applet calls go through a detected `busybox ` prefix, and binary files move over a native,
+length-delimited **WRITE** op (op 5) instead of base64-over-EXEC.
 
 This is a **dedicated** a5000 Mod Manager, separate from the BIONZ X (`CXD90045`) manager in
 `tools/mod_manager_gui.py` / `src/a6400/mod_manager/`. The a5000 is deliberately **not** registered
@@ -97,23 +106,42 @@ mods/a5000/mod_manager/build.sh build           # a5kusbx.so (for the ModInject 
 ## Security
 
 `EXEC` on the camera is opt-in by the tmpfs flag `/android/a5k/usbx.exec`; until it exists the
-channel answers `READ`/`PING`/`INFO` only. While set, it runs `sh -c` as root for whoever holds the
-USB cable — the ModInject bring-up sets it, and it is cleared by any power cycle. The host↔camera
-link carries no personal data.
+channel answers `READ`/`WRITE`/`PING`/`INFO` only. While set, it runs `sh -c` as root for whoever
+holds the USB cable — the ModInject bring-up sets it, and it is cleared by any power cycle. `READ`
+and the binary `WRITE` (op 5) are ungated: moving files to/from the removable SD card is the
+manager's purpose, and the trust boundary is the physical cable. The host↔camera link carries no
+personal data.
 
 ## Tests
 
-34 hermetic tests (`tests/test_a5000_mod_manager_{extcmd,service,cli,gui}.py`), all driven against
+38 hermetic tests (`tests/test_a5000_mod_manager_{extcmd,service,cli,gui}.py`), all driven against
 an in-memory camera (`FakeCable`/`FakeCamera`) — a faithful PTP + A5KX responder with a temp-dir
 filesystem — so no live USB or emulator is needed (AGENTS.md: default tests take no live USB/camera).
-They cover framing + the busy/retry and `0x2006`-not-attached paths, chunked `write_bytes` with md5
-verify, the EXEC opt-in gate, status, push/inject/re-apply (idempotent + fresh-soname), mod
-import/remove with 8.3 names, markers, and the GUI bridge's dispatch and security rejections.
+They cover framing + the busy/retry and `0x2006`-not-attached paths, the native `WRITE` op and its
+base64-EXEC fallback with md5 verify, the EXEC opt-in gate, status, push/inject/re-apply (idempotent
++ fresh-soname), mod import/remove with 8.3 names, markers, and the GUI bridge's dispatch and
+security rejections.
+
+## Emulator E2E (verified)
+
+Run on the QEMU emulator (`sony-a5000-custom-firmware/packages/emulator`, `build-linux-hot` QEMU with
+`usb-socket`). Two things the firmware needs that are worth recording for the hardware run:
+
+- **VBUS at boot.** The USB gadget only pulls up (enumerates as MTP `054c:08d3`) when a cable is
+  present while the firmware runs its boot-time USB init. Plugging after boot does not bring a dead
+  gadget up; once it is up, re-plugging on the warm stack re-enumerates in ~1 s.
+- **One re-plug after injecting `a5kusbx`.** A plug-in that attaches *after* the session is already
+  active stays inactive until the next activation, so the host sees `0x2019` (busy) forever. Drop
+  and re-raise the cable once after the bring-up injection and `a5kusbx` attaches in the fresh
+  activation window; `PING`/`INFO`/`READ`/`WRITE`/`EXEC` then all answer.
+
+With that, the full flow completed: `push_loader` moved the 461 KB injector + loader in ~4 s over the
+native `WRITE` op (host MD5s matched), the mod imported (MD5 matched), `inject_loader` and a menu-on
+`reapply` both reported the loader mapped, and the loader's own `LOADER.LOG` showed it discovered and
+installed `A5KTEST.MOD`.
 
 ## Not yet claimed
 
-End-to-end verification on the QEMU emulator and then a real ILCE-5000 (per the standing
-emulator-before-device rule): bring the channel up, push + inject the loader, and manage a mod over
-USB. The individual mechanisms are proven (the ext-cmd channel PING/READ/EXEC/INFO in the CFW RE
-notes; the live injection and SD loader on real hardware in `SD_LOADER_PORT.md`); the *composite*
-flow through this manager is only hermetically tested so far.
+A real ILCE-5000 run (per the standing emulator-before-device rule). The composite flow is proven on
+the emulator and all mechanisms are proven on real hardware individually (live injection and the SD
+loader in `SD_LOADER_PORT.md`); carrying the emulator result onto a physical body is the next step.

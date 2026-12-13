@@ -27,11 +27,15 @@ Inside the ext-cmd buffers (≤ 64 KiB per transfer):
 request  : u32 'A5KX', u16 op, u16 flags, u32 seq, u32 len, <len bytes>
 response : u32 'A5KX', u16 op, s16 status, u32 seq, u32 len, <len bytes>
 ops      : 1 PING (echo + identity), 2 READ (u32 off, u32 max, path\0),
-           3 EXEC (cmd\0; only when /android/a5k/usbx.exec exists), 4 INFO (counters)
+           3 EXEC (cmd\0; only when /android/a5k/usbx.exec exists), 4 INFO (counters),
+           5 WRITE (u32 off, u32 flags [bit0=truncate], path\0, <data>)
 ```
 
-The host (`src/a5000/mod_manager/extcmd.py`) builds file pushes and the live-injection run on top of
-`EXEC` and pulls files/logs with `READ`. `EXEC` is **opt-in**: it does nothing until
+The host (`src/a5000/mod_manager/extcmd.py`) pushes files with the binary `WRITE` op, pulls
+files/logs with `READ`, and runs the live-injection on `EXEC`. `WRITE` is length-delimited, so it
+moves binary payloads the EXEC channel cannot (its command is a NUL-terminated C string, and the
+camera's BusyBox has no `base64`/`printf`); it and `READ` are ungated, since moving files to/from the
+removable SD card is the manager's job. `EXEC` is **opt-in**: it does nothing until
 `/android/a5k/usbx.exec` exists, because it runs `sh -c` as root for whoever holds the cable.
 
 ## Build
@@ -60,7 +64,8 @@ then lists/imports mods and toggles the `MENU`/`APPLY` markers. See `src/a5000/m
 
 ## Status
 
-Built; the channel itself (PING/READ/EXEC/INFO) is emulator-verified in the CFW research notes. The
-Mod Manager's composite flow over it (push loader + live inject + manage) is covered by hermetic
-host tests; emulator and real-device verification of that end-to-end flow is the next milestone and
-is **not yet claimed**.
+Built and **emulator-verified end-to-end**: the whole flow (bring up channel → push injector+loader
+over the native `WRITE` op → live-inject → import/inject/re-apply a mod) ran on the QEMU emulator
+with all payload MD5s matching and the loader's log confirming it installed the test mod. See
+`docs/a5000/MOD_MANAGER.md` for the run and the two firmware notes it depends on (VBUS-at-boot, one
+re-plug for a late attach). Real-device verification on an ILCE-5000 is the remaining milestone.

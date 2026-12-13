@@ -165,7 +165,7 @@ class CameraService:
     # -- low-level camera facts --------------------------------------------
     def im_pid(self) -> int:
         try:
-            out = self._c.exec("pidof %s" % IM_COMM).split()
+            out = self._c.exec("%spidof %s" % (self._c.bb, IM_COMM)).split()
         except ExecDisabled:
             return 0
         return int(out[0]) if out else 0
@@ -174,7 +174,7 @@ class CameraService:
         pid = pid or self.im_pid()
         if not pid:
             return False
-        out = self._c.exec("grep -c %s /proc/%d/maps 2>/dev/null || echo 0" % (soname, pid))
+        out = self._c.exec("%sgrep -c %s /proc/%d/maps 2>/dev/null || echo 0" % (self._c.bb, soname, pid))
         try:
             return int(out.strip().splitlines()[-1]) > 0
         except (ValueError, IndexError):
@@ -230,7 +230,7 @@ class CameraService:
         ch.mkdir(TMPFS_DIR)
         ch.mkdir(MODS_DIR)
         ch.write_bytes(INJ_PATH, self.payloads.injector)
-        ch.exec("chmod 755 %s" % INJ_PATH)
+        ch.exec("%schmod 755 %s" % (ch.bb, INJ_PATH))
         ch.write_bytes(CARD_LOADER, self.payloads.loader)
         return {"injector": INJ_PATH, "loader": CARD_LOADER,
                 "injector_md5": ch.md5(INJ_PATH), "loader_md5": ch.md5(CARD_LOADER)}
@@ -249,7 +249,7 @@ class CameraService:
         if force:
             soname = _next_soname(ch, pid)
             card = MODS_DIR + "/" + soname
-            ch.exec("cp %s %s" % (CARD_LOADER, card))
+            ch.exec("%scp %s %s" % (ch.bb, CARD_LOADER, card))
         elif self.loader_injected(pid, soname):
             return {"pid": pid, "soname": soname, "injected": False, "already": True}
         d, m, p = self.payloads.offsets
@@ -269,7 +269,7 @@ class CameraService:
     # -- mods ---------------------------------------------------------------
     def list_mods(self) -> list[dict[str, Any]]:
         ch = self._require_exec()
-        listing = ch.exec("ls -1 %s 2>/dev/null" % MODS_DIR).split()
+        listing = ch.exec("%sls -1 %s 2>/dev/null" % (ch.bb, MODS_DIR)).split()
         mods: list[dict[str, Any]] = []
         for name in sorted(listing):
             if not name.lower().endswith(".mod"):
@@ -356,7 +356,7 @@ def _next_soname(ch: ExtCmdChannel, pid: int) -> str:
     """Pick an 8.3 ``LOADERn.SO`` name not already mapped into ``im.elf``."""
     maps = ""
     try:
-        maps = ch.exec("cat /proc/%d/maps 2>/dev/null" % pid)
+        maps = ch.exec("%scat /proc/%d/maps 2>/dev/null" % (ch.bb, pid))
     except ExecDisabled:
         pass
     for i in range(2, 10):

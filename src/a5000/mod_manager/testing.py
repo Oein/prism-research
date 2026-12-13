@@ -9,12 +9,13 @@ real ``base64``/``md5sum``/``printf`` behaviour.
 """
 from __future__ import annotations
 
+import os
 import struct
 import subprocess
 from collections import deque
 from pathlib import Path
 
-from .extcmd import MAGIC, OP_EXEC, OP_INFO, OP_PING, OP_READ, PTP_RC_OK, PTP_RC_UNSUPPORTED
+from .extcmd import MAGIC, OP_EXEC, OP_INFO, OP_PING, OP_READ, OP_WRITE, PTP_RC_OK, PTP_RC_UNSUPPORTED
 
 _HDR = struct.Struct("<IHHI")
 _REQ = struct.Struct("<IHHII")
@@ -77,6 +78,29 @@ class FakeCamera:
                 return -2, b""
             except OSError as e:
                 return -(e.errno or 5), b""
+        if op == OP_WRITE:
+            if len(body) < 9:
+                return -22, b""
+            off, flags = struct.unpack_from("<II", body)
+            rest = body[8:]
+            nul = rest.find(b"\0")
+            if nul < 0:
+                return -22, b""
+            path = self._remap(rest[:nul].decode())
+            chunk = rest[nul + 1:]
+            try:
+                parent = os.path.dirname(path)
+                if parent:
+                    os.makedirs(parent, exist_ok=True)
+                fl = os.O_WRONLY | os.O_CREAT | (os.O_TRUNC if (flags & 1) else 0)
+                fd = os.open(path, fl, 0o644)
+                try:
+                    n = os.pwrite(fd, chunk, off)
+                finally:
+                    os.close(fd)
+                return 0, b"%d" % n
+            except OSError as e:
+                return -(e.errno or 5), b""
         if op == OP_EXEC:
             if not self.exec_enabled:
                 return -1, b""
@@ -98,7 +122,7 @@ class FakeCamera:
         if "pidof im.elf" in cmd:
             return (b"%d\n" % self.im_pid) if self.im_pid else b"\n"
         if "/proc/" in cmd and "maps" in cmd:
-            if cmd.startswith("cat "):
+            if "cat /proc" in cmd:
                 return ("\n".join("b6f00000-b6f10000 r-xp /lib/%s" % n for n in sorted(self.mapped))
                         + "\n").encode()
             soname = next((t for t in cmd.split() if t.endswith(".SO")), "")

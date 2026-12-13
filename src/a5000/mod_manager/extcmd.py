@@ -34,7 +34,7 @@ from typing import Protocol
 
 EXT_CMD = 0xA5
 MAGIC = 0x584B3541  # 'A5KX' little-endian
-OP_PING, OP_READ, OP_EXEC, OP_INFO = 1, 2, 3, 4
+OP_PING, OP_READ, OP_EXEC, OP_INFO, OP_WRITE = 1, 2, 3, 4, 5
 PTP_RC_OK, PTP_RC_BUSY, PTP_RC_UNSUPPORTED = 0x2001, 0x2019, 0x2006
 SONY_VID = 0x054C
 
@@ -347,6 +347,8 @@ class ExtCmdChannel:
         self.retries, self.retry_delay = retries, retry_delay
         self._exec_ok: bool | None = None
         self._b64_decode: str | None = None
+        self._bb: str | None = None
+        self._has_write: bool | None = None
         if open_session:
             self.ptp.open_session(1)
 
@@ -424,6 +426,29 @@ class ExtCmdChannel:
             maxlen = MAX_CHUNK
         return self._a5kx(OP_READ, struct.pack("<II", offset, maxlen) + path.encode() + b"\0")
 
+    def write(self, path: str, data: bytes, offset: int = 0, *, truncate: bool = False) -> tuple[int, bytes]:
+        """One WRITE transaction (native A5KX op 5): returns ``(status, resp)``.
+
+        The body is length-delimited, so ``data`` is binary-safe -- the camera's BusyBox has no
+        ``base64`` or ``printf`` applet, and the EXEC channel cannot carry NUL bytes, so this is the
+        only reliable way to push binary files over the channel.  ``status`` is ``-errno`` on error,
+        or ``-38`` when the plug-in predates the WRITE op.
+        """
+        flags = 1 if truncate else 0
+        return self._a5kx(OP_WRITE, struct.pack("<II", offset, flags) + path.encode() + b"\0" + data)
+
+    def _plugin_has_write(self) -> bool:
+        if self._has_write is None:
+            probe = "/android/a5k/.a5kx_wtest"
+            st, _ = self.write(probe, b"", truncate=True)
+            self._has_write = st != -38
+            if self._has_write:
+                try:
+                    self.remove(probe)
+                except Exception:
+                    pass
+        return self._has_write
+
     def read_file(self, path: str, *, limit: int | None = None) -> bytes:
         out = bytearray()
         off = 0
@@ -459,60 +484,89 @@ class ExtCmdChannel:
                 self._exec_ok = False
         return self._exec_ok
 
+    @property
+    def bb(self) -> str:
+        """Prefix for BusyBox applets: ``'busybox '`` when needed, else ``''``.
+
+        The camera's ``sh`` (BusyBox ash) provides ``echo``, ``[`` and ``:`` as builtins, but
+        applets such as ``md5sum``, ``grep``, ``base64`` and ``pidof`` are only reachable as
+        ``busybox <applet>`` (no PATH symlinks, no standalone-shell applet lookup).  Everything the
+        helpers shell out to goes through this prefix so it works on the real device.
+        """
+        if self._bb is None:
+            try:
+                ok = self.exec("busybox true >/dev/null 2>&1 && echo Y").strip().endswith("Y")
+            except ExecDisabled:
+                ok = False
+            self._bb = "busybox " if ok else ""
+        return self._bb
+
     def exists(self, path: str) -> bool:
         return self.exec("[ -e %s ] && echo Y || echo N" % _shquote(path)).strip().endswith("Y")
 
     def md5(self, path: str) -> str | None:
-        out = self.exec("md5sum %s 2>/dev/null" % _shquote(path)).strip()
+        out = self.exec("%smd5sum %s 2>/dev/null" % (self.bb, _shquote(path))).strip()
         return out.split()[0] if out and out.split() else None
 
     def remove(self, path: str) -> None:
-        self.exec("rm -f %s" % _shquote(path))
+        self.exec("%srm -f %s" % (self.bb, _shquote(path)))
 
     def touch(self, path: str) -> None:
-        self.exec("mkdir -p $(dirname %s) 2>/dev/null; : > %s" % (_shquote(path), _shquote(path)))
+        parent = path.rsplit("/", 1)[0] if "/" in path else "."
+        self.exec("%smkdir -p %s 2>/dev/null; : > %s" % (self.bb, _shquote(parent), _shquote(path)))
 
     def mkdir(self, path: str) -> None:
-        self.exec("mkdir -p %s" % _shquote(path))
+        self.exec("%smkdir -p %s" % (self.bb, _shquote(path)))
 
-    def _have_base64_decode(self) -> bool:
+    def _b64_decoder(self) -> str:
+        """The command that decodes base64 on stdin, or '' if the camera has none."""
         if self._b64_decode is None:
-            probe = self.exec(
-                "if command -v base64 >/dev/null 2>&1; then echo c;"
-                " elif busybox base64 --help >/dev/null 2>&1; then echo b; else echo n; fi"
-            ).strip()
-            self._b64_decode = {"c": "base64 -d", "b": "busybox base64 -d"}.get(probe[-1:], "")
-        return bool(self._b64_decode)
+            try:
+                ok = self.exec("%sbase64 -d </dev/null >/dev/null 2>&1 && echo Y" % self.bb).strip().endswith("Y")
+            except ExecDisabled:
+                ok = False
+            self._b64_decode = ("%sbase64 -d" % self.bb) if ok else ""
+        return self._b64_decode
 
     def write_bytes(self, path: str, data: bytes, *, verify: bool = True) -> None:
-        """Push ``data`` to ``path`` on the camera, chunked under the 1 KiB EXEC command limit.
+        """Push ``data`` to ``path`` on the camera.
 
-        Uses ``base64 -d`` when the camera's BusyBox has it, else a portable ``printf`` octal
-        fallback.  When ``verify`` is set and ``md5sum`` is present, the written file's digest is
-        checked against the source.
+        Prefers the native binary-safe WRITE op.  Falls back to a base64-over-EXEC path only for a
+        legacy plug-in that lacks WRITE -- and that fallback needs a ``base64`` applet the camera's
+        BusyBox may not have, so it can legitimately fail where native WRITE would not.  When
+        ``verify`` is set and ``md5sum`` is present, the written file's digest is checked.
         """
-        self.exec("mkdir -p $(dirname %s) 2>/dev/null; : > %s" % (_shquote(path), _shquote(path)))
-        q = _shquote(path)
-        if self._have_base64_decode():
-            dec = self._b64_decode
-            # base64 text ~4/3 of raw; keep the whole command (incl. 'printf %s ...|...>>path')
-            # comfortably under EXEC_CMD_LIMIT.
-            raw_per_chunk = ((EXEC_CMD_LIMIT - len(q) - 64) * 3 // 4) & ~0x3
-            raw_per_chunk = max(48, raw_per_chunk)
+        if self._plugin_has_write():
+            chunk = max(1024, MAX_CHUNK - len(path.encode()) - 32)
+            off = 0
+            # one truncating write (empty or first chunk), then append the rest.
+            self._do_write(path, data[:chunk], 0, truncate=True)
+            off = min(chunk, len(data))
+            while off < len(data):
+                part = data[off:off + chunk]
+                self._do_write(path, part, off, truncate=False)
+                off += len(part)
+        else:
+            parent = path.rsplit("/", 1)[0] if "/" in path else "."
+            self.exec("%smkdir -p %s 2>/dev/null; : > %s" % (self.bb, _shquote(parent), _shquote(path)))
+            dec = self._b64_decoder()
+            if not dec:
+                raise ExtCmdError("camera has no WRITE op and no base64 decoder; cannot write %s" % path)
+            q = _shquote(path)
+            raw_per_chunk = max(48, ((EXEC_CMD_LIMIT - len(q) - len(dec) - 16) * 3 // 4) & ~0x3)
             for i in range(0, len(data), raw_per_chunk):
                 b64 = base64.b64encode(data[i:i + raw_per_chunk]).decode("ascii")
-                self.exec("printf %%s %s | %s >> %s" % (b64, dec, q))
-        else:
-            # printf octal: 4 chars per byte, so chunks are smaller.
-            raw_per_chunk = max(16, (EXEC_CMD_LIMIT - len(q) - 48) // 4)
-            for i in range(0, len(data), raw_per_chunk):
-                esc = "".join("\\%03o" % b for b in data[i:i + raw_per_chunk])
-                self.exec("printf '%s' >> %s" % (esc, q))
+                self.exec("echo %s | %s >> %s" % (b64, dec, q))
         if verify:
             want = hashlib.md5(data).hexdigest()
             got = self.md5(path)
             if got is not None and got != want:
                 raise ExtCmdError("write_bytes %s: md5 mismatch (got %s want %s)" % (path, got, want))
+
+    def _do_write(self, path: str, part: bytes, offset: int, *, truncate: bool) -> None:
+        st, _ = self.write(path, part, offset, truncate=truncate)
+        if st:
+            raise ExtCmdError("WRITE %s off=%d -> status %d (errno %d)" % (path, offset, st, -st))
 
 
 def _int(v) -> int:

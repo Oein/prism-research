@@ -39,7 +39,9 @@
  *   request : u32 magic 'A5KX', u16 op, u16 flags, u32 seq, u32 len, len bytes
  *   response: u32 magic 'A5KX', u16 op, s16 status, u32 seq, u32 len, len bytes
  *   ops     : 1 PING (echo + identity), 2 READ (u32 off, u32 max, path\0), 3 EXEC (cmd\0; only
- *             when /android/a5k/usbx.exec exists), 4 INFO (attach/session counters)
+ *             when /android/a5k/usbx.exec exists), 4 INFO (attach/session counters),
+ *             5 WRITE (u32 off, u32 flags [bit0=truncate], path\0, data; length-delimited so the
+ *             data is binary-safe -- unlike EXEC, whose cmd is a NUL-terminated C string)
  *
  * Logs: /android/a5k/usbx.log (tmpfs). Build: see Makefile (docker image a5k-cross).
  */
@@ -232,6 +234,24 @@ static unsigned handle_request(unsigned rxlen)
         int n = snprintf((char *)pl, cap, "attached=%d handle=%08x queue=%08x attach=%u start=%u req=%u final=%u",
                          g_attached, g_handle, g_q, g_nattach, g_nstart, g_nreq, g_nfinal);
         return put_resp(op, 0, seq, n);
+    }
+    case 5: {                                 /* WRITE: u32 offset, u32 flags, path\0, data */
+        if (len < 9) return put_resp(op, -22, seq, 0);
+        uint32_t off = ((const uint32_t *)rq)[0], flags = ((const uint32_t *)rq)[1];
+        const unsigned char *p = rq + 8, *end = rq + len;
+        const unsigned char *nul = memchr(p, 0, end - p);
+        if (!nul) return put_resp(op, -22, seq, 0);        /* path not NUL-terminated */
+        char path[256]; unsigned pl_len = (unsigned)(nul - p) < sizeof path - 1 ? (unsigned)(nul - p) : sizeof path - 1;
+        memcpy(path, p, pl_len); path[pl_len] = 0;
+        const unsigned char *data = nul + 1; unsigned dlen = end - data;
+        int oflags = O_WRONLY | O_CREAT | ((flags & 1) ? O_TRUNC : 0);
+        int fd = open(path, oflags, 0644);
+        if (fd < 0) { ulog("WRITE %s: %s", path, strerror(errno)); return put_resp(op, -errno, seq, 0); }
+        ssize_t w = dlen ? pwrite(fd, data, dlen, off) : 0;
+        int e = errno; close(fd);
+        ulog("WRITE %s off=%u len=%u -> %d", path, off, dlen, (int)w);
+        if (w < 0) return put_resp(op, -e, seq, 0);
+        return put_resp(op, 0, seq, snprintf((char *)pl, cap, "%ld", (long)w));
     }
     default:
         return put_resp(op, -38, seq, 0);
