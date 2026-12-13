@@ -123,6 +123,16 @@ class LoaderTest(unittest.TestCase):
         with self.assertRaises(ExtCmdError):
             svc.push_loader()
 
+    def test_payloads_from_dir(self):
+        bd = self.root / "build"
+        bd.mkdir()
+        (bd / "a5kinject2").write_bytes(b"INJ")
+        (bd / "mods_loader.so").write_bytes(b"LDR")
+        p = Payloads.from_dir(bd)
+        self.assertEqual((p.injector, p.loader), (b"INJ", b"LDR"))
+        self.assertTrue(p.ready)
+        self.assertFalse(Payloads.from_dir(self.root / "empty").ready)
+
 
 class ModManagementTest(unittest.TestCase):
     def setUp(self):

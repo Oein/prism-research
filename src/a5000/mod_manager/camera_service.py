@@ -88,6 +88,18 @@ class Payloads:
     def ready(self) -> bool:
         return bool(self.injector and self.loader)
 
+    @classmethod
+    def from_dir(cls, build_dir: Path | str, *, offsets: tuple[str, str, str] = FW110_OFFSETS
+                 ) -> "Payloads":
+        """Load ``a5kinject2`` and ``mods_loader.so`` from a ``mods_loader`` build output dir."""
+        d = Path(build_dir)
+        inj, ldr = d / "a5kinject2", d / "mods_loader.so"
+        return cls(
+            injector=inj.read_bytes() if inj.is_file() else None,
+            loader=ldr.read_bytes() if ldr.is_file() else None,
+            offsets=offsets,
+        )
+
 
 @dataclass
 class Status:
