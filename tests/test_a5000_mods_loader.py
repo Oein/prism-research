@@ -61,26 +61,49 @@ class HeaderValidationTest(unittest.TestCase):
 
 
 class ApplyGateTest(unittest.TestCase):
-    def test_apply_is_off_by_default_in_source(self):
-        src = open(LOADER_C, encoding="utf-8").read()
-        # the constructor only applies when an explicit marker file is present
-        self.assertIn("APPLY_IN_CTOR", src)
-        self.assertIn("do_ctor_apply = exists(APPLY_FLAG)", src)
-        self.assertIn("scan_dir(DIR_SD, do_ctor_apply)", src)
-        # the self-gate to im.elf is present
-        self.assertIn('str_eq(comm, "im.elf", 6)', src)
+    def setUp(self):
+        self.src = open(LOADER_C, encoding="utf-8").read()
 
-    def test_worker_apply_is_a_separate_opt_in(self):
-        src = open(LOADER_C, encoding="utf-8").read()
-        # the deferred worker-thread apply is behind its own marker, distinct from ctor apply
-        self.assertIn("APPLY_WORKER", src)
-        self.assertIn("use_worker = exists(WORKER_FLAG)", src)
-        self.assertIn("if (use_worker && !do_ctor_apply)", src)
-        self.assertIn("ml_clone(worker_fn", src)
+    def test_apply_is_off_by_default_in_source(self):
+        # run_mods applies mod code only when the APPLY marker is present; otherwise discovery-only.
+        self.assertIn("int apply = exists(APPLY_FLAG);", self.src)
+        self.assertIn('lg("run_mods", apply ? "apply" : "discover");', self.src)
+        self.assertIn("scan_dir(DIR_SD, apply)", self.src)
+        # the self-gate to im.elf is present
+        self.assertIn('str_eq(comm, "im.elf", 6)', self.src)
+
+    def test_injection_runs_inline_and_coldboot_defers_to_worker(self):
+        # SD already mounted => this is a live injection whose ctor runs on the dedicated injected
+        # thread => do the work inline; otherwise it is a cold-boot LD_PRELOAD (pre-main, pre-mount)
+        # => defer to a worker thread that polls for the SD mount before touching anything.
+        self.assertIn("if (exists(MODS_DIR)) {", self.src)
+        self.assertIn('lg("loader_start", "injected");', self.src)
+        self.assertIn('lg("loader_start", "deferred");', self.src)
+        self.assertIn("ml_clone(worker_fn", self.src)
+        self.assertIn("!exists(MODS_DIR)", self.src)   # worker waits for the mount
+
+    def test_loader_is_sd_card_only_never_nand(self):
+        # Every mod file, marker and the log live on the removable SD card; the loader must not read
+        # or write NAND (/setting) except to unlink the cold-boot autostart (env.txt) for safety.
+        self.assertIn('#define MODS_DIR     "/android/mnt/sdcard/MODS"', self.src)
+        self.assertIn('#define LOG_PATH     MODS_DIR', self.src)
+        for flag in ("APPLY_FLAG", "MENU_FLAG", "ONESHOT_FLAG"):
+            # markers are defined relative to the SD MODS_DIR, not an absolute NAND path
+            self.assertRegex(self.src, r"#define %s\s+MODS_DIR" % flag)
+        # the ONLY /setting reference in code is env.txt, and it is used solely with ml_unlink (delete)
+        code = [ln for ln in self.src.splitlines()
+                if "/setting" in ln and not ln.lstrip().startswith("*")]
+        self.assertEqual(code, ['#define ENV_TXT      "/setting/env.txt"'])
+        self.assertIn("ml_unlink(ENV_TXT)", self.src)
+
+    def test_names_are_dos_8_3_for_the_sd_fuse(self):
+        # Sony's SD FUSE exposes only 8.3 short names, so every file the loader writes/reads by name
+        # must be <=8 chars + <=3-char ext, uppercase-safe.
+        for name in ('"/LOADER.LOG"', '"/APPLY"', '"/MENU"', '"/ONESHOT"'):
+            self.assertIn(name, self.src)
 
     def test_getdents_loop_has_reclen_guard(self):
-        src = open(LOADER_C, encoding="utf-8").read()
-        self.assertIn("if (reclen < 20u) break;", src)
+        self.assertIn("if (reclen < 20u) break;", self.src)
 
 
 class MenuRowsTest(unittest.TestCase):
@@ -91,12 +114,10 @@ class MenuRowsTest(unittest.TestCase):
 
     def test_menu_is_a_separate_opt_in_behind_its_own_marker(self):
         self.assertIn("MENU_FLAG", self.src)
-        self.assertIn('"/setting/a5k/mods/MENU_ROWS"', self.src)
-        self.assertIn("menu_rows = exists(MENU_FLAG)", self.src)
-        # MENU_ROWS runs in the deferred worker, never in the constructor
-        self.assertIn("use_worker = exists(WORKER_FLAG) || menu_rows", self.src)
-        self.assertIn("if (build_rows)", self.src)
-        self.assertIn("build_menu(n)", self.src)
+        self.assertRegex(self.src, r'#define MENU_FLAG\s+MODS_DIR "/MENU"')
+        # run_mods builds menu rows when the MENU marker is present, else falls through to apply/discover
+        self.assertIn("if (exists(MENU_FLAG)) {", self.src)
+        self.assertIn("build_menu(nn)", self.src)
 
     def test_a5000_menu_constants_match_mm_install(self):
         # These ELF virtual addresses are shared with mods/a5000/mods_menu/mm_install.py (ILCE-5000

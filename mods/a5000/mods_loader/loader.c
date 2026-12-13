@@ -2,37 +2,38 @@
  * as toggle rows in Sony's own MENU, and load them into im.elf.
  *
  * This is the CXD90014 counterpart of the Mod Loader v2 core (tools/native_camera/mlv2), reusing its
- * on-disk SMOD v2 format (mlv2.h) and syscall helpers (mlv2_sys.h). It is loaded into im.elf at boot
- * by the autostart in mods/a5000/sd_boot (LD_PRELOAD). The constructor self-gates to im.elf (every
- * init child inherits the preload), then scans a mods directory for SMOD v2 .mod files.
+ * on-disk SMOD v2 format (mlv2.h) and syscall helpers (mlv2_sys.h). The constructor self-gates to
+ * im.elf, then works entirely off the removable SD card (MODS_DIR); it never touches NAND.
  *
- * DEFAULT behaviour (safe, verified in the emulator): discover each .mod, read and validate its
- * SMOD v2 header (magic, version, sizes, hook count) and log it. It does NOT map or run mod code in
- * the constructor: doing heavy work or calling a mod before im.elf's main() runs wedges UI init
- * (observed: im.elf never brings up the panel). Anything beyond discovery runs in a deferred worker
- * thread that waits past UI init and the SD mount (the FUSE mount at /android/mnt/sdcard comes up
- * ~54 s after im.elf), selected by a marker file:
+ * It reaches im.elf two ways:
+ *   - LIVE INJECTION (the real-device path): a5kinject2 (mods_loader/a5kinject2.c) ptrace-loads this
+ *     .so into the already-running im.elf. The field a5000 always warm-resumes from a factory WBI
+ *     snapshot, so /sbin/init (hence any LD_PRELOAD autostart) never re-runs -- live injection is the
+ *     only way onto a field unit. Here the SD card is already mounted and im.elf's main() has already
+ *     run, AND a5kinject2 runs this .so's constructor on a dedicated injected thread (never im.elf's
+ *     main/UI thread), so the constructor does the work inline immediately (see mods_loader_init).
+ *   - COLD-BOOT LD_PRELOAD (emulator only): the constructor runs pre-main, before the SD FUSE mount,
+ *     so it defers to a worker thread that polls for the mount and then runs off the main thread.
  *
- *   /setting/a5k/mods/MENU_ROWS    (recommended) build a toggle row for each discovered mod on the
- *       Application tab of Sony's own MENU, labelled with the mod's name. Choosing "On" applies that
- *       mod (map RWX, FNV-1a verify, hooks, run on(2)); "Off" runs its off(2), restores every hook's
- *       original bytes and unmaps the code (switching back On re-applies). Verified end to end in
- *       the emulator: the rows render with the stock On/Off options, toggling On applied a hook-free
- *       test mod inside im.elf (its on() ran) with the whole UI healthy. This is an in-process port of
+ * A marker file on the card selects what to do (verified in the emulator AND on real hardware):
+ *
+ *   MODS_DIR/MENU    (recommended) build a toggle row for each discovered mod on the Application tab
+ *       of Sony's own MENU, labelled with the mod's name. Choosing "On" applies that mod (map RWX,
+ *       FNV-1a verify, hooks, run on(2)); "Off" runs its off(2), restores every hook's original bytes
+ *       and unmaps the code (switching back On re-applies). This is an in-process port of
  *       mods/a5000/mods_menu (mm_install.py): the row value handlers live in this .so, so the five
  *       CmnViewProcessDataMgr vtable slots point straight at them (no code cave needed); the row,
  *       option and page CmnViewSettingNodes are built in one anonymous mapping and spliced onto the
  *       live Application tab. All a5000 1.10 library offsets are ELF virtual addresses resolved to
  *       runtime addresses from /proc/self/maps.
  *
- *   /setting/a5k/mods/APPLY_WORKER  auto-apply every auto-on mod from the worker (no menu rows).
- *       Verified: a hook-free auto-on mod's on(2) ran inside im.elf with the UI healthy.
+ *   MODS_DIR/APPLY   auto-apply every auto-on mod (map, FNV-1a verify, hooks, run on(2)); no rows.
  *
- *   /setting/a5k/mods/APPLY_IN_CTOR  apply in the constructor. WEDGES im.elf (too early); kept only
- *       so the engine is complete and reviewable, never for use.
+ *   (neither)        discovery only: validate and log each mod's SMOD v2 header.
  *
- * The loader never writes a Sony firmware byte on disk; code patches and menu splices are RAM-only
- * (a power cycle is stock once the autostart is removed).
+ * The loader never writes a Sony firmware byte, and never writes NAND at all: every file it reads or
+ * writes (mods, markers, log) is on the removable SD card, and all code patches and menu splices are
+ * RAM-only. Pulling the card and a full power cycle (warm-resume) leave the camera pristine.
  *
  * Hooks are ASLR-aware: a5000 loads libraries at a different base every boot, so a hook's pad[0]
  * selects the library its target_addr is relative to (0 = absolute, as on the fixed-address CXD90045
@@ -51,13 +52,25 @@
 #include "mlv2_sys.h"
 #include "mlv2.h"
 
+/* Everything the loader reads or writes lives on the removable SD card, never on the camera's internal
+ * NAND (/setting): pulling the card leaves the camera pristine. MODS_DIR is the SD FUSE mount
+ * (/android/mnt/sdcard), which is up at injection time (post-boot) but mounts ~1 min into a cold boot --
+ * the deferred worker polls for it. All names are DOS 8.3 (<=8 chars, <=3-char ext, uppercase-safe) so
+ * they survive a FAT card whose driver exposes only short names (Sony's SD FUSE does). */
 #define SELF_COMM    "/proc/self/comm"
-#define LOG_PATH     "/setting/a5k/mods_loader.log"
-#define APPLY_FLAG   "/setting/a5k/mods/APPLY_IN_CTOR"
-#define WORKER_FLAG  "/setting/a5k/mods/APPLY_WORKER"
-#define WORKER_DELAY 45          /* seconds to wait past UI init and the SD mount (~54 s) */
-static const char DIR_SD[]  = "/android/mnt/sdcard/MODS";
-static const char DIR_SET[] = "/setting/a5k/mods";
+#define MODS_DIR     "/android/mnt/sdcard/MODS"
+#define LOG_PATH     MODS_DIR "/LOADER.LOG"
+#define APPLY_FLAG   MODS_DIR "/APPLY"            /* any mod marked auto-on is applied */
+#define MENU_FLAG    MODS_DIR "/MENU"             /* build Sony-MENU toggle rows instead */
+/* One-shot safety for the cold-boot LD_PRELOAD path only: if this SD marker exists, the loader deletes
+ * the NAND autostart (/setting/env.txt) as its first act, so a wedge is cleared by a power cycle (next
+ * boot has no env.txt, so no loader). Irrelevant to the injection path (no env.txt), where it is absent
+ * and never fires -- so the loader still writes nothing to NAND on real hardware. */
+#define ONESHOT_FLAG MODS_DIR "/ONESHOT"
+#define ENV_TXT      "/setting/env.txt"
+#define MOUNT_POLL   3           /* seconds between SD-mount polls on a cold boot */
+#define MOUNT_TRIES  40          /* give up after ~2 min waiting for the SD mount */
+static const char DIR_SD[]  = MODS_DIR;
 
 /* Create a thread sharing im.elf's address space. r0=fn, r1=child stack top, r2=flags, r3=arg.
  * Returns the child tid in the parent and never returns in the child (it runs fn(arg) then exits).
@@ -210,14 +223,13 @@ static int apply_one(const char *path, const SmodV2Header *h) {
 }
 
 /* ----------------------------------------------------------------------------------------------
- * Mods-menu rows (opt-in via /setting/a5k/mods/MENU_ROWS). An in-process port of
+ * Mods-menu rows (opt-in via the MENU marker on the SD card). An in-process port of
  * mods/a5000/mods_menu/mm_install.py: build CmnViewSettingNode rows for the discovered mods and
  * splice them onto Sony's own Application tab, with the row value handlers living in this .so (so
  * no code cave is needed — the vtable slots point straight at the handlers below). Toggling a row
  * On runs the mod's on(2); Off runs its off(2). All a5000 1.10 constants are ELF virtual addresses
  * of the named library, resolved to runtime addresses from /proc/self/maps.
  * -------------------------------------------------------------------------------------------- */
-#define MENU_FLAG    "/setting/a5k/mods/MENU_ROWS"
 #define VT_AP        0x414f70u   /* viewUnified2: CmnViewProcessDataMgr vtable address point */
 #define CC_NODE_VPTR 0x17af98u   /* CautionConfig: _ZTV18CmnViewSettingNode + 8 */
 #define CC_PROPS_ON  0x1a5740u   /* CautionConfig: stock On props object  (value 0) */
@@ -616,27 +628,35 @@ static int scan_dir(const char *dir, int do_apply) {
     return found;
 }
 
-/* Deferred worker (opt-in): runs in a thread sharing im.elf's address space, waits past UI init and
- * the SD mount, then scans and applies auto-on mods. This is the correct place to apply (the
- * constructor is too early and wedges the UI). Verified in the emulator: a hook-free auto-on mod was
- * mapped, FNV-verified and its on(2) ran inside im.elf with the shooting-screen UI fully healthy.
- * Two things were needed to get here: a per-CPU cacheflush (ml_cacheflush) instead of ml_flush_all's
- * affinity juggling, which hangs off the main thread; and PIC mod code (-fpie), so the mod runs at
- * the loader's mmap base. Uses only raw syscalls, so it needs no libc/TLS. */
-static int worker_fn(void *arg) {
-    int build_rows = (int)(uintptr_t)arg;   /* MENU_ROWS set: show rows instead of auto-applying */
-    ml_nanosleep(WORKER_DELAY);
-    lg("worker_wake", 0);
-    if (build_rows) {
-        int n = collect_mods(DIR_SD, 0);
-        n = collect_mods(DIR_SET, n);
+/* Run the mods off a safe thread: MENU_ROWS -> build Sony-MENU toggle rows; else APPLY -> discover and
+ * apply every auto-on mod; else discovery only. MUST NOT run on im.elf's main/UI thread -- mapping,
+ * byte-patching and the menu splice there wedge the UI. It runs either on the deferred worker (cold
+ * boot) or on the dedicated injected thread (live injection), never on the main thread. */
+static void run_mods(void) {
+    if (exists(MENU_FLAG)) {
+        int nn = collect_mods(DIR_SD, 0);
         lg("menu_rows", 0);
-        if (n > 0) build_menu(n); else lg("menu_no_mods", 0);
+        if (nn > 0) build_menu(nn); else lg("menu_no_mods", 0);
     } else {
-        scan_dir(DIR_SD, 1);
-        scan_dir(DIR_SET, 1);
+        int apply = exists(APPLY_FLAG);
+        lg("run_mods", apply ? "apply" : "discover");
+        if (scan_dir(DIR_SD, apply) < 0) lg("no_mods_dir", 0);
     }
-    lg("worker_done", 0);
+    lg("loader_done", 0);
+}
+
+/* Deferred worker for the COLD-BOOT LD_PRELOAD path: the constructor runs before im.elf's main() and
+ * before the SD FUSE mount, so it can neither touch the UI nor read the card. This thread (shares
+ * im.elf's address space, raw syscalls, no libc/TLS) polls for the SD mount, then runs the mods off
+ * the main thread. Verified in the emulator: a hook-free auto-on mod was mapped, FNV-verified and its
+ * on(2) ran inside im.elf with the shooting-screen UI healthy. (A per-CPU ml_cacheflush, not
+ * ml_flush_all's affinity juggling, and PIC -fpie mod code were both needed to get here.) */
+static int worker_fn(void *arg) {
+    (void)arg;
+    for (int i = 0; i < MOUNT_TRIES && !exists(MODS_DIR); i++) ml_nanosleep(MOUNT_POLL);
+    if (!exists(MODS_DIR)) { lg("worker_no_sd", 0); return 0; }
+    lg("worker_wake", 0);
+    run_mods();
     return 0;
 }
 
@@ -650,24 +670,22 @@ __attribute__((constructor)) static void mods_loader_init(void) {
     ml_close(fd);
     if (n < 6 || !str_eq(comm, "im.elf", 6)) return;   /* comm is "im.elf\n" */
 
-    /* Discovery is always safe and runs now. */
-    int do_ctor_apply = exists(APPLY_FLAG);
-    int menu_rows = exists(MENU_FLAG);
-    int use_worker = exists(WORKER_FLAG) || menu_rows;
-    lg("loader_start", do_ctor_apply ? "apply=ctor"
-                       : (menu_rows ? "apply=menu" : (use_worker ? "apply=worker" : "apply=off")));
-    int a = scan_dir(DIR_SD, do_ctor_apply);
-    int b = scan_dir(DIR_SET, do_ctor_apply);
-    if (a < 0 && b < 0) lg("no_mods_dir", 0);
-    lg("loader_done", 0);
+    /* One-shot safety (cold-boot LD_PRELOAD path only; the marker is absent on the injection path, so
+     * this never fires there and the loader writes nothing to NAND on real hardware). */
+    if (exists(ONESHOT_FLAG)) { ml_unlink(ENV_TXT); lg("oneshot_disarmed", 0); }
 
-    /* Application and menu rows are deferred to a worker thread (the constructor is too early for
-     * the UI): MENU_ROWS builds toggle rows; APPLY_WORKER auto-applies auto-on mods. */
-    if (use_worker && !do_ctor_apply) {
+    /* SD already mounted => main() has already run => this is a live injection whose constructor runs on
+     * the dedicated injected thread (never im.elf's main thread): do the work inline now. Otherwise it
+     * is a cold-boot LD_PRELOAD, where the constructor is too early (pre-main, pre-mount): defer to the
+     * worker, which waits for the mount and runs off the main thread. */
+    if (exists(MODS_DIR)) {
+        lg("loader_start", "injected");
+        run_mods();
+    } else {
+        lg("loader_start", "deferred");
         uint32_t stack = ml_mmap_rwx(0x4000);
         if (stack) {
-            int tid = ml_clone(worker_fn, (void *)(stack + 0x4000), CLONE_THREAD_FLAGS,
-                               (void *)(uintptr_t)menu_rows);
+            int tid = ml_clone(worker_fn, (void *)(stack + 0x4000), CLONE_THREAD_FLAGS, 0);
             lg("worker_spawned", tid > 0 ? "ok" : "fail");
         } else {
             lg("worker_spawned", "nostack");

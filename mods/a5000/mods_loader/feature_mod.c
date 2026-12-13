@@ -28,7 +28,7 @@ static int sc3(int n, int a, int b, int c) {
 }
 
 static void logline(const char *msg, int len) {
-    static const char path[] = "/setting/a5k/mods_loader.log";
+    static const char path[] = "/android/mnt/sdcard/MODS/LOADER.LOG";
     int fd = sc3(5, (int)path, 0x441 /* O_WRONLY|O_CREAT|O_APPEND */, 0644);
     if (fd < 0) return;
     sc3(4, fd, (int)msg, len);
