@@ -257,6 +257,15 @@ read them, but staging files is not the same as a *supported target*: it still n
 catalog and a hardware run before the manager may advertise the a5000, so no `SUPPORTED_*` entry is
 added. The a5000's actual mod manager is the on-camera Application-tab menu built here.
 
+Rather than force the a5000 into the `CXD90045` manager, a **dedicated a5000 Mod Manager** now
+exists as its own tool — host engine, CLI and GUI in `src/a5000/mod_manager` + `tools/
+a5000_mod_manager_gui.py`, camera-side channel in `mods/a5000/mod_manager` — on the a5000's own
+transport (the stock-MTP `a5kusbx` ext-cmd channel) and loader (live injection). This is exactly the
+"an a5000 transport, and a run on hardware" an honest entry would need, kept separate from the
+`CXD90045` lists so no false compatibility is advertised. It is built and hermetically tested (34
+offline tests); the end-to-end flow over a live camera is not yet verified. See
+[`MOD_MANAGER.md`](MOD_MANAGER.md).
+
 ## What is and is not claimed
 
 **Done and device-verified (ILCE-5000, FW 1.10):** (1) SD mod loading — discover, `APPLY` auto-apply,
@@ -268,7 +277,14 @@ remaining device step).
 **Emulator only:** (2) the cold-boot `LD_PRELOAD` auto-boot (`mods/a5000/sd_boot`) — by design, since
 it is a no-op on a warm-resuming field camera and writes NAND; the field path is §1b.
 
+**Built + hermetically tested, device flow not yet verified:** (3) a **dedicated a5000 Mod Manager**
+(`src/a5000/mod_manager`, `tools/a5000_mod_manager_gui.py`, `mods/a5000/mod_manager`) over the
+stock-MTP `a5kusbx` ext-cmd channel — bring-up, live-inject the loader, and manage SD mods. 34
+offline tests pass; the end-to-end flow over a live camera (emulator, then device) is the next
+milestone. The a5000 is still deliberately **not** registered in the `CXD90045` manager's supported
+lists (the policy reasons above stand). See [`MOD_MANAGER.md`](MOD_MANAGER.md).
+
 **Not done:** real **hooked** feature mods beyond the emulator-verified stock-item override
-(`feature_mod.c`), the `RLC1`/`SMNU`/`TGT1`/`EXC1` SMOD v2 trailers, and (3) Mod Manager registration
-(for the grounded policy reasons above). The emulator, being card- and sensor-less, cannot exercise
-every feature's visible effect; those remain per-feature RE + device checks.
+(`feature_mod.c`), and the `RLC1`/`SMNU`/`TGT1`/`EXC1` SMOD v2 trailers. The emulator, being card-
+and sensor-less, cannot exercise every feature's visible effect; those remain per-feature RE +
+device checks.
