@@ -231,9 +231,22 @@ class PyusbCable:
         import usb.core
         import usb.util
 
+        # Prefer a system libusb, but fall back to the one bundled by ``libusb-package`` -- on
+        # macOS without Homebrew (and other hosts with no system libusb) that wheel is the only
+        # backend, and pip can install it without native tooling.
+        backend = None
+        try:
+            import libusb_package
+
+            backend = libusb_package.get_libusb1_backend()
+        except Exception:
+            backend = None
+        self._backend = backend
+
         dev = usb.core.find(
             idVendor=SONY_VID,
             custom_match=lambda d: any(i.bInterfaceClass == 6 for c in d for i in c),
+            backend=backend,
         )
         if dev is None:
             raise ExtCmdError("no Sony camera in MTP/PTP mode found")
