@@ -267,6 +267,41 @@ class PyusbCable:
             custom_match=lambda e: usb.util.endpoint_direction(e.bEndpointAddress) == usb.util.ENDPOINT_IN
             and e.bmAttributes & 3 == 2,
         ).bEndpointAddress
+        self._claim()
+
+    def _claim(self) -> None:
+        """Claim interface 0, winning it from macOS Image Capture if necessary.
+
+        On macOS the system grabs every PTP camera (``ptpcamerad``/``icdd``/
+        ``ImageCaptureExtension``), so a plain claim fails with EACCES and the launchd agents
+        cannot be disabled under SIP.  The one thing that works is to kill the grabbers and claim
+        in the gap before launchd respawns them; once we hold the interface they cannot re-grab it.
+        This needs root, so the CLI is run with ``sudo`` on macOS.  Harmless elsewhere (the first
+        claim succeeds and the fallback never runs).
+        """
+        import os
+        import sys
+        import time
+        import usb.util
+
+        try:
+            usb.util.claim_interface(self._dev, 0)
+            return
+        except usb.core.USBError:
+            if sys.platform != "darwin":
+                raise
+        grabbers = "ptpcamerad icdd ImageCaptureExtension mscamerad-xpc mscamerad"
+        for _ in range(80):
+            os.system("killall -9 %s 2>/dev/null" % grabbers)
+            try:
+                usb.util.claim_interface(self._dev, 0)
+                return
+            except usb.core.USBError:
+                time.sleep(0.1)
+        raise ExtCmdError(
+            "could not claim the camera interface on macOS -- Image Capture keeps re-grabbing it; "
+            "run with sudo, or use a Linux host"
+        )
 
     def write(self, data: bytes) -> None:
         self._dev.write(self.ep_out, data, 30000)
@@ -277,6 +312,10 @@ class PyusbCable:
     def close(self) -> None:
         import usb.util
 
+        try:
+            usb.util.release_interface(self._dev, 0)
+        except Exception:
+            pass
         usb.util.dispose_resources(self._dev)
 
 
